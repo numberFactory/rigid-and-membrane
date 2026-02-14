@@ -1,27 +1,15 @@
-# import os
-# os.environ["OMP_NUM_THREADS"] = "1"
 import json
 import numpy as np
-from scipy.sparse import coo_matrix, csc_matrix
-
-from scipy.sparse import eye, kron
+import scipy.sparse as sps
 from scipy.sparse.linalg import LinearOperator
-
-import scipy
-
-# from scikits import umfpack
-
+import time
 import pyamg
 import functools
-import time
 from numba import njit, prange
+from libMobility import NBody
+from Rigid import RigidBody
 
 import pyvista as pv
-
-from libMobility import NBody, SelfMobility
-
-# import c_rigid_obj as cbodies
-from Rigid import RigidBody
 
 # import sksparse.cholmod
 
@@ -165,24 +153,21 @@ def main():
     json.dump(blob_params, open(save_dir + "params.json", "w"), indent=4)
 
     n_plot = Nsteps
-    n_save = 1
-    n_report = 1
+    n_save = 10
+    n_report = 10
     fig_count = 0
     for step in range(Nsteps):
-        # --- Implicit update: solve for dX --- # TODO outdated, update the equation
-        #    ( I + dt*Kx ) dX = -dt * ( Kx * X_free + RHSf - F_push )
-
         #### build membrane forces
         # bending force
         row, col, val, bending_boundary_contribution = assemble_willmore(
             tri_nbs, V, N_free
         )
         val *= k_bend
-        D = coo_matrix((val, (row, col)), shape=(N_free, N_free)).tocsr()
+        D = sps.coo_matrix((val, (row, col)), shape=(N_free, N_free)).tocsr()
 
         bending_boundary_contribution *= k_bend
-        Dx = kron(
-            D, eye(3, format="csr")
+        Dx = sps.kron(
+            D, sps.eye(3, format="csr")
         )  # D is (Nfree×Nfree); Dx will be (3*Nfree×3*Nfree)
 
         # bending force
@@ -192,12 +177,11 @@ def main():
         # inhomogeneous boundary contribution from bending
         bending_bc_free = bending_boundary_contribution[
             : 3 * N_free
-        ].copy()  # Truncate RHS to the free‐DOFs only:
+        ].copy()  # Truncate RHS to the free-DOFs only:
 
         F_push = np.zeros(3 * N_free, dtype=float)
         F_spring = edge_springs(V, T, one_rings, k_spring, rest_length)
         F_push -= F_spring.T.ravel(order="F")[: 3 * N_free]
-        # F_push[2] = -10.0 * max(0.0, 10.0 - dt * step)
 
         membrane_forces = F_bend + bending_bc_free + F_push
 
@@ -215,9 +199,7 @@ def main():
         mob_coeff = 1.0 / (6 * np.pi * eta * blob_radius)
         PC_mat = make_sparse_PC_mat(mob_coeff, cb, Bend_mat, N_rigid, N_free, N_fixed)
 
-        print("bend mat max:", Bend_mat.max())
-
-        PC_decomp = scipy.sparse.linalg.splu(PC_mat, permc_spec="COLAMD")
+        PC_decomp = sps.linalg.splu(PC_mat, permc_spec="COLAMD")
         # PC_decomp = umfpack.splu(PC_mat)
 
         # combine V and rigid_pos into a single array
@@ -274,15 +256,10 @@ def main():
         sol *= norm_rhs
 
         u_free = sol[u_free_range]
-        end = time.time()
-        print(f"Solving took {end - start:.4f} seconds")
 
         U_rigid = sol[u_rigid_range]
         cb.evolve_rigid_bodies(U_rigid)
         rigid_Xn, _ = cb.get_config()
-
-        print(f"Rigid body positions after step {step}:")
-        print(rigid_Xn.reshape((-1, 3)))
 
         # Compute new X
         X1 = X0.copy()
@@ -315,41 +292,8 @@ def main():
                     fmt="%.6f",
                 )
 
-        # if step % n_plot == 0:
-        #     print(f"Step {step}, plotting")
-
-        #     n_stream_cube = 20
-        #     z = np.linspace(0, 10, n_stream_cube)
-        #     x = np.linspace(-10, 10, 2 * n_stream_cube)
-        #     y = np.linspace(-10, 0, n_stream_cube)
-        #     X, Y, Z = np.meshgrid(x, y, z)
-        #     cube_pts = np.vstack((X.flatten(), Y.flatten(), Z.flatten())).T
-
-        #     all_hydro_points = np.vstack((V, rigid_Xn.reshape((-1, 3)), cube_pts))
-        #     solver.setPositions(all_hydro_points)
-
-        #     # make a single vector out of (sol[0:full_size], np.zeros(cube_pts.shape[0] * 3))
-        #     F_streamlines = np.concatenate(
-        #         [sol[0:full_size], np.zeros(cube_pts.shape[0] * 3, dtype=sol.dtype)]
-        #     )
-        #     u_streamlines, _ = solver.Mdot(forces=F_streamlines)
-        #     u_streamlines = u_streamlines[full_size:].reshape((-1, 3))
-
-        #     plot_mesh(
-        #         V[0:N_free, :],
-        #         V[N_free:, :],
-        #         T,
-        #         rigid_Xn,
-        #         u_streamlines=u_streamlines,
-        #         cube_points=cube_pts,
-        #         i=fig_count,
-        #     )
-        #     fig_count += 1
-
 
 def generate_rigid_sphere_config(N, R, max_attempts=10000):
-    # seed = 10
-    # np.random.seed(seed)
 
     big_radius = 4 * R
     centers = []
@@ -384,20 +328,20 @@ def generate_rigid_sphere_config(N, R, max_attempts=10000):
 
 
 def make_sparse_PC_mat(mob_coeff, cb, Bend_mat, N_rigid, N_membrane, N_fix):
-    M_rigid = scipy.sparse.diags_array(
+    M_rigid = sps.diags_array(
         [mob_coeff], offsets=0, shape=(3 * N_rigid, 3 * N_rigid), format="csc"
     )
-    M_membrane = scipy.sparse.diags_array(
+    M_membrane = sps.diags_array(
         [mob_coeff], offsets=0, shape=(3 * N_membrane, 3 * N_membrane), format="csc"
     )
-    M_fix = scipy.sparse.diags_array(
+    M_fix = sps.diags_array(
         [mob_coeff], offsets=0, shape=(3 * N_fix, 3 * N_fix), format="csc"
     )
     K = cb.get_K()
 
-    I_membrane = eye(3 * N_membrane, 3 * N_membrane, format="csc")
+    I_membrane = sps.eye(3 * N_membrane, 3 * N_membrane, format="csc")
 
-    b = scipy.sparse.block_array(
+    b = sps.block_array(
         [
             [M_rigid, None, None, -K, None],
             [None, M_membrane, None, None, -I_membrane],
@@ -407,7 +351,7 @@ def make_sparse_PC_mat(mob_coeff, cb, Bend_mat, N_rigid, N_membrane, N_fix):
         ]
     )
 
-    return csc_matrix(b)  # this cast shouldn't be needed but cholmod is a fuck
+    return sps.csc_matrix(b)  # this cast shouldn't be needed but cholmod is a fuck
 
 
 def apply_A(
@@ -495,20 +439,20 @@ def get_diamonds(T, V):
     Parameters
     ----------
     T : (nt, 3) int array
-        Zero-based triangle‐connectivity, one row per triangle.
+        Zero-based triangle-connectivity, one row per triangle.
     V : (nv, d) array
         Vertex coordinates (only used here to infer nv = number of vertices).
     N_fix : int
-        Number of fixed vertices at the end of the V‐array (not used here).
+        Number of fixed vertices at the end of the V-array (not used here).
     N_adj : int
-        Number of adjacent‐to‐boundary vertices (not used here).
+        Number of adjacent-to-boundary vertices (not used here).
 
     Returns
     -------
     tri_nbs : (nv*nv, 4) float array
-        For each edge‐key, up to four vertex‐indices [v1, v2, v3, v4] forming
+        For each edge-key, up to four vertex-indices [v1, v2, v3, v4] forming
         a “diamond” across that edge.  Entries remain NaN if the second
-        triangle hasn’t been seen yet.
+        triangle hasn't been seen yet.
     """
     nt = T.shape[0]
     nv = V.shape[0]
@@ -568,12 +512,12 @@ def set_grad_beta(V, row, col, val, k, j, l, i, Nfree, RHS, tol=1e-5):
     Arguments
     ---------
     V    : (nv,3) float array of vertex coords
-    row  : list, to which we append row‐indices
-    col  : list, to which we append column‐indices
+    row  : list, to which we append row-indices
+    col  : list, to which we append column-indices
     val  : list, to which we append values
-    k,j,l,i : ints, zero‐based vertex indices in the diamond
+    k,j,l,i : ints, zero-based vertex indices in the diamond
     Nfree   : int, number of free vertices (others are fixed)
-    RHS     : (3*nv,) float array, right‐hand side vector to increment
+    RHS     : (3*nv,) float array, right-hand side vector to increment
     tol     : small threshold for sin(beta)
 
     Returns
@@ -632,7 +576,7 @@ def set_grad_beta(V, row, col, val, k, j, l, i, Nfree, RHS, tol=1e-5):
         col.append(k)
         val.append(c_d - c_a)
 
-        # off‐diagonals (with j, l, i) or move to RHS if fixed:
+        # off-diagonals (with j, l, i) or move to RHS if fixed:
         #   (k,j)
         if j < Nfree:
             row.append(k)
@@ -671,7 +615,7 @@ def willmore_mat_alt(tri_nbs, V, Nfree):
     Parameters
     ----------
     tri_nbs : (nd, 4) array
-        Each row is [j, k, i, l] (zero‐based) describing one “diamond.”
+        Each row is [j, k, i, l] (zero-based) describing one “diamond.”
     V       : (nv, 3) float array
         Vertex coordinates.
     Nfree   : int
@@ -682,7 +626,7 @@ def willmore_mat_alt(tri_nbs, V, Nfree):
     K   : (3*Nfree, 3*Nfree) csr_matrix
         The assembled sparse stiffness matrix.
     RHS : (3*nv,) float array
-        Right‐hand side vector (fixed‐DOF contributions included).
+        Right-hand side vector (fixed-DOF contributions included).
     """
     nd, _ = tri_nbs.shape
     nv, _ = V.shape
@@ -697,7 +641,7 @@ def willmore_mat_alt(tri_nbs, V, Nfree):
 
     # Loop over each “diamond”
     for dia in range(nd):
-        idx = tri_nbs[dia]  # [j, k, i, l] zero‐based
+        idx = tri_nbs[dia]  # [j, k, i, l] zero-based
 
         # reassign to match your MATLAB order
         k, j, l, i = idx[1], idx[0], idx[3], idx[2]
@@ -709,8 +653,8 @@ def willmore_mat_alt(tri_nbs, V, Nfree):
         set_grad_beta(V, row, col, val, l, i, k, j, Nfree, RHS)
         set_grad_beta(V, row, col, val, i, k, j, l, Nfree, RHS)
 
-    # Build sparse matrix (only the free‐DOF block of size Nfree × Nfree)
-    K = coo_matrix((val, (row, col)), shape=(Nfree, Nfree)).tocsr()
+    # Build sparse matrix (only the free-DOF block of size Nfree × Nfree)
+    K = sps.coo_matrix((val, (row, col)), shape=(Nfree, Nfree)).tocsr()
 
     return K, RHS
 
