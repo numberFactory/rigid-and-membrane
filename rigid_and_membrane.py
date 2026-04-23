@@ -145,11 +145,19 @@ def run(k_bend, system_size):
     u_rigid_range = slice(3 * N, 3 * N + 6 * N_bodies)
     u_free_range = slice(3 * N + 6 * N_bodies, full_size)
 
+    A_partial = functools.partial(
+        apply_A,
+        N=N,
+        solver=solver,
+        cb=cb,
+        rigid_range=rigid_range,
+        free_range=free_range,
+        u_rigid_range=u_rigid_range,
+        u_free_range=u_free_range,
+    )
+
     T_final = 25.0
     Nsteps = int(T_final / dt)
-
-    blob_fname = save_dir + "blob_pos.csv"
-    rigid_fname = save_dir + "rigid_pos.csv"
 
     blob_params = {
         "rigid_radius": rigid_radius,
@@ -171,12 +179,9 @@ def run(k_bend, system_size):
 
     n_plot = Nsteps
     n_save = 10
-    n_report = 10
+    n_report = 1
     fig_count = 0
     for step in range(Nsteps):
-        #### build membrane forces
-        # bending force
-
         F_bend, Dx, bending_boundary_contribution = calculate_bending_forces(
             tri_nbs, membrane_verts, N_free, k_bend
         )
@@ -184,13 +189,12 @@ def run(k_bend, system_size):
         # inhomogeneous boundary contribution from bending
         bending_bc_free = bending_boundary_contribution[: 3 * N_free]
 
-        F_push = np.zeros(3 * N_free, dtype=float)
-        F_spring = edge_springs(
-            membrane_verts, membrane_triangles, one_rings, k_spring, rest_length
+        F_spring = edge_directed_spring_force(
+            membrane_verts, one_rings, k_spring, rest_length
         )
-        F_push -= F_spring.T.ravel(order="F")[: 3 * N_free]
+        F_spring = F_spring.T.ravel(order="F")[: 3 * N_free]
 
-        membrane_forces = F_bend + bending_bc_free + F_push
+        membrane_forces = F_bend + bending_bc_free + F_spring
 
         rigid_force_torque = np.zeros(6 * N_bodies, dtype=float)
         rigid_force_torque[4::6] = (  # roller torque
@@ -198,9 +202,9 @@ def run(k_bend, system_size):
         )
         rigid_force_torque[2::6] = -mg  # gravity
 
-        Bend_mat = dt * Dx
+        bend_mat = dt * Dx
 
-        PC_mat = make_sparse_PC_mat(m0, cb, Bend_mat, N_rigid, N_free, N_fixed)
+        PC_mat = make_sparse_PC_mat(m0, cb, bend_mat, N_rigid, N_free, N_fixed)
         PC_decomp = sps.linalg.splu(PC_mat, permc_spec="COLAMD")
         # PC_decomp = umfpack.splu(PC_mat)
 
@@ -212,17 +216,7 @@ def run(k_bend, system_size):
         RHS[u_rigid_range] = -rigid_force_torque
         RHS[u_free_range] = membrane_forces
 
-        A_partial = functools.partial(
-            apply_A,
-            N=N,
-            solver=solver,
-            cb=cb,
-            Bend_mat=Bend_mat,
-            rigid_range=rigid_range,
-            free_range=free_range,
-            u_rigid_range=u_rigid_range,
-            u_free_range=u_free_range,
-        )
+        A_with_bend = functools.partial(A_partial, bend_mat=bend_mat)
 
         PC = LinearOperator(
             (full_size, full_size),
@@ -232,7 +226,7 @@ def run(k_bend, system_size):
         )
 
         A = LinearOperator(
-            shape=(full_size, full_size), matvec=A_partial, dtype=np.float64
+            shape=(full_size, full_size), matvec=A_with_bend, dtype=np.float64
         )
 
         norm_rhs = np.linalg.norm(RHS)
@@ -283,10 +277,8 @@ def run(k_bend, system_size):
             fig_count += 1
 
         if step % n_save == 0:
-            utils.write_row_binary(save_dir, "blob_pos.bin", all_pos.flatten(), N)
-            utils.write_row_binary(
-                save_dir, "rigid_pos.bin", rigid_Xn.flatten(), N_rigid
-            )
+            utils.write_row_binary(save_dir, "blob_pos", all_pos.flatten(), N)
+            utils.write_row_binary(save_dir, "rigid_pos", rigid_Xn.flatten(), N_rigid)
 
 
 def calculate_bending_forces(tri_nbs, membrane_verts, N_free, k_bend):
@@ -341,7 +333,7 @@ def generate_rigid_sphere_config(N, R, max_attempts=10000):
     return np.array(centers), len(centers)
 
 
-def make_sparse_PC_mat(mob_coeff, cb, Bend_mat, N_rigid, N_membrane, N_fix):
+def make_sparse_PC_mat(mob_coeff, cb, bend_mat, N_rigid, N_membrane, N_fix):
     M_rigid = sps.diags_array(
         [mob_coeff], offsets=0, shape=(3 * N_rigid, 3 * N_rigid), format="csc"
     )
@@ -361,7 +353,7 @@ def make_sparse_PC_mat(mob_coeff, cb, Bend_mat, N_rigid, N_membrane, N_fix):
             [None, M_membrane, None, None, -I_membrane],
             [None, None, M_fix, None, None],
             [-K.T, None, None, None, None],
-            [None, -I_membrane, None, None, -Bend_mat],
+            [None, -I_membrane, None, None, -bend_mat],
         ]
     )
 
@@ -369,7 +361,7 @@ def make_sparse_PC_mat(mob_coeff, cb, Bend_mat, N_rigid, N_membrane, N_fix):
 
 
 def apply_A(
-    vec, N, solver, cb, Bend_mat, rigid_range, free_range, u_rigid_range, u_free_range
+    vec, N, solver, cb, bend_mat, rigid_range, free_range, u_rigid_range, u_free_range
 ):
     vec = np.array(vec, dtype=float)
 
@@ -394,7 +386,7 @@ def apply_A(
 
     out[0 : 3 * N] = Mf - U
     out[u_rigid_range] = -KT_lam_rigid
-    out[u_free_range] = -(lambda_free + Bend_mat.dot(u_free))
+    out[u_free_range] = -(lambda_free + bend_mat.dot(u_free))
 
     return out
 
@@ -417,20 +409,16 @@ def get_one_rings(numv, faces):
 
 
 @njit(parallel=True, fastmath=True)
-def edge_springs(vertices, faces, one_rings, k_spring, rest_l):
-    # return spring force
+def edge_directed_spring_force(vertices, one_rings, k_spring, rest_l):
     numv = vertices.shape[0]
-    numt = faces.shape[0]
-    force_springs = np.zeros((numv, 3))
+    force_springs = np.zeros((numv, 3), dtype=float)
     for i in prange(numv):
         j = 0
         for k in one_rings[i]:
             E_k = vertices[k, :] - vertices[i, :]
             E_k_n = np.linalg.norm(E_k)
             # Hookean spring
-            force_springs[i, :] += (
-                1.0 * k_spring * (1.0 - (rest_l / E_k_n)) * E_k
-            )  # rest_l[i,j]
+            force_springs[i, :] -= 1.0 * k_spring * (1.0 - (rest_l / E_k_n)) * E_k
             # FENE spring
             # force_springs[i,:] += 1.0 * k_spring / (1.0 - (E_k_n/rest_l)**2) * E_k
             j += 1

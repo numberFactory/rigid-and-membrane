@@ -12,8 +12,8 @@ from matplotlib import cm
 def main():
 
     data_dir = "../out/implicit/SystemSize.LARGE/500.0/"
-    fname = data_dir + "blob_pos.bin.bin"
-    bin_params = json.load(open(data_dir + "blob_pos.bin_binary_metadata.json", "r"))
+    fname = data_dir + "blob_pos.bin"
+    bin_params = json.load(open(data_dir + "blob_pos_binary_metadata.json", "r"))
     blob_dat = np.fromfile(fname, bin_params["dtype"])
     blob_dat = np.reshape(blob_dat, (bin_params["n_rows"], bin_params["row_size"]))
     subsample_rate = 4
