@@ -8,31 +8,127 @@ from matplotlib import cm
 
 # from plotoptix.utils import map_to_colors  # feature to color conversion
 
-yellow = np.array([255.0 / 255.0, 174.0 / 255.0, 26.0 / 255.0])
-teal = np.array([67, 179, 174]) / 255.0
-bbblue = np.array([176, 196, 222]) / 255.0
-turq = np.array([0, 206, 209]) / 255.0
-ly = np.array([250, 240, 190]) / 255.0
-deeppeach = np.array([255, 203, 164]) / 255.0
-bubs = np.array([231, 254, 255]) / 255.0
-pblue = np.array([176, 224, 230]) / 255.0
-thistle = np.array([216, 191, 216]) / 255.0
-khaki = np.array([240, 230, 140]) / 255.0
-blueb = np.array([182, 225, 242]) / 255.0
-steel = np.array([242, 243, 244]) / 255.0
-white = np.array([248, 248, 255]) / 255.0
-pink = np.array([255, 0, 144]) / 255.0
-silver = np.array([191, 193, 194]) / 255.0
-silver2 = np.array([169, 169, 172]) / 255.0
-dark_pink = np.array([139, 0, 139]) / 255.0
-orange = np.array([255, 211, 0]) / 255.0
-chart = np.array([127, 255, 0]) / 255.0
-mint = np.array([0, 250, 154]) / 255.0
-lime = np.array([50, 205, 50]) / 255.0
-canary = np.array([255, 239, 0]) / 255.0
-plat = np.array([229, 228, 226]) / 255.0
-plat_cool = np.array([226, 228, 229]) / 255.0
-jet = np.array([53, 56, 57]) / 255.0
+
+def main():
+
+    data_dir = "../out/implicit/SystemSize.LARGE/500.0/"
+    fname = data_dir + "blob_pos.bin.bin"
+    bin_params = json.load(open(data_dir + "blob_pos.bin_binary_metadata.json", "r"))
+    blob_dat = np.fromfile(fname, bin_params["dtype"])
+    blob_dat = np.reshape(blob_dat, (bin_params["n_rows"], bin_params["row_size"]))
+    subsample_rate = 4
+    blob_dat = blob_dat[0::subsample_rate, :]
+
+    my_params = json.load(open(data_dir + "params.json", "r"))
+    N_per = my_params["N_blobs_per_sphere"]
+    N_rigid_blobs = N_per * my_params["N_spheres"]
+    free_blobs = my_params["N_free"]
+    fixed_blobs = my_params["N_fixed"]
+    N_membrane_blobs = free_blobs + fixed_blobs
+
+    # print max membrane z value
+    membrane_dat = blob_dat[:, 3 * N_rigid_blobs :]
+    min_membrane_z = np.min(membrane_dat[:, 2::3])
+    max_membrane_z = np.max(membrane_dat[:, 2::3])
+    print("min membrane z:", min_membrane_z)
+    print("max membrane z:", max_membrane_z)
+
+    big_mesh_size = 0.01562499999999984
+    small_mesh_size = 0.06249999999999988
+    scale_factor = 0.3 * big_mesh_size / small_mesh_size
+    blob_dat *= scale_factor
+
+    rigid_color = np.repeat(yellow, N_rigid_blobs)
+    rigid_color = rigid_color.reshape(-1, 3, order="F")
+    for i in range(0, N_rigid_blobs, N_per):
+        rigid_color[i] = [0.0, 0.0, 0.0]
+
+    update_scene_partial = partial(update_scene, rigid_colors=rigid_color)
+
+    compute_partial = partial(
+        compute_changes,
+        blob_dat=blob_dat,
+        N_rigid=N_rigid_blobs,
+        N_membrane=N_membrane_blobs,
+    )
+
+    def print_cam(rt):
+        print(rt.get_camera("cam1"))
+
+    rt = TkOptiX(
+        on_scene_compute=compute_partial,
+        on_rt_accum_done=print_cam,
+        on_rt_completed=update_scene_partial,
+        width=2140,
+        height=2140,
+    )
+
+    # 4 accumulation passes on each compute-update cycle:
+    rt.set_param(min_accumulation_step=200)
+
+    exposure = 0.5
+    gamma = 2.2
+    # rt.set_float("tonemap_exposure", exposure)
+    # rt.set_float("tonemap_gamma", gamma)
+    # rt.add_postproc("Gamma")
+    rt.add_postproc("Denoiser")
+
+    rt.setup_material("plastic", m_plastic)
+    rt.setup_material("thin", m_thin_walled)
+    rt.setup_material("glass", m_clear_glass)
+
+    file_prefix = "../in/subd_6_"
+    T = np.loadtxt(file_prefix + "faces.txt", dtype=int)
+    T -= 1
+
+    params.r_b = my_params["blob_radius"] * scale_factor
+    params.k_bend = my_params["k_bend"]
+
+    blob_dat_n = blob_dat[params.n, :]
+    params.rigid_pos = blob_dat_n[: 3 * N_rigid_blobs].reshape((N_rigid_blobs, 3))
+    params.V = blob_dat_n[3 * N_rigid_blobs :].reshape((N_membrane_blobs, 3))
+
+    params.cmap = "cmr.viola"
+
+    zz = np.copy(params.V[:, 2])
+    val = 0.5
+    zz = np.concatenate(([val], zz, [-val]))
+    cc = map_to_colors(zz, params.cmap)
+    cc = cc[:-1, :]
+    cc = cc[1:, :]
+
+    print(np.shape(params.V))
+    print(np.shape(cc))
+
+    rt.set_data("membrane", params.V, r=0.8 * params.r_b, c=cc, mat="plastic")
+    rt.set_data(
+        "spheres",
+        params.rigid_pos,
+        r=params.r_b,
+        c=rigid_color,
+        mat="plastic",
+    )
+
+    rt.set_graph("mesh", params.V, face_2_edge(T), c=0.15, r=0.1 * params.r_b)
+
+    rt.set_ambient(0.1)
+    rt.set_background(1)
+    rt.set_float("scene_epsilon", 0.06)
+
+    rt.setup_camera(
+        "cam1",
+        cam_type="DoF",
+        eye=[0.8955327, 5.14466858, 0.6898626],
+        target=[0.148875, 0.0106287, -0.07440066],
+        up=[0, 0, 1],
+        aperture_radius=0.02,  # 0.2,
+        fov=25,
+        focal_scale=0.99,
+    )
+
+    rt.setup_light("light1", pos=[-2, 2, 4], color=2, radius=1.1 * 2)
+    rt.setup_light("light2", pos=[4, -2, 0], color=5, radius=1.1 * 1.5)
+    rt.show()
 
 
 class params:
@@ -156,127 +252,31 @@ def map_to_colors(x, cm_name: str) -> np.ndarray:
     return np.delete(c, np.s_[-1], len(c.shape) - 1)  # skip alpha
 
 
-def main():
-
-    data_dir = "../out/implicit/"
-    fname = data_dir + "blob_pos.bin"
-    bin_params = json.load(open(data_dir + "binary_metadata.json", "r"))
-    blob_dat = np.fromfile(fname, bin_params["dtype"])
-    blob_dat = np.reshape(blob_dat, (bin_params["n_rows"], bin_params["row_size"]))
-    subsample_rate = 4
-    blob_dat = blob_dat[0::subsample_rate, :]
-
-    my_params = json.load(open(data_dir + "params.json", "r"))
-    N_per = my_params["N_blobs_per_sphere"]
-    N_rigid_blobs = N_per * my_params["N_spheres"]
-    free_blobs = my_params["N_free"]
-    fixed_blobs = my_params["N_fixed"]
-    N_membrane_blobs = free_blobs + fixed_blobs
-
-    # print max membrane z value
-    membrane_dat = blob_dat[:, 3 * N_rigid_blobs :]
-    min_membrane_z = np.min(membrane_dat[:, 2::3])
-    max_membrane_z = np.max(membrane_dat[:, 2::3])
-    print("min membrane z:", min_membrane_z)
-    print("max membrane z:", max_membrane_z)
-
-    big_mesh_size = 0.01562499999999984
-    small_mesh_size = 0.06249999999999988
-    scale_factor = 0.3 * big_mesh_size / small_mesh_size
-    blob_dat *= scale_factor
-
-    rigid_color = np.repeat(yellow, N_rigid_blobs)
-    rigid_color = rigid_color.reshape(-1, 3, order="F")
-    for i in range(0, N_rigid_blobs, N_per):
-        rigid_color[i] = [0.0, 0.0, 0.0]
-
-    update_scene_partial = partial(update_scene, rigid_colors=rigid_color)
-
-    compute_partial = partial(
-        compute_changes,
-        blob_dat=blob_dat,
-        N_rigid=N_rigid_blobs,
-        N_membrane=N_membrane_blobs,
-    )
-
-    def print_cam(rt):
-        print(rt.get_camera("cam1"))
-
-    rt = TkOptiX(
-        on_scene_compute=compute_partial,
-        on_rt_accum_done=print_cam,
-        on_rt_completed=update_scene_partial,
-        width=2140,
-        height=2140,
-    )
-
-    # 4 accumulation passes on each compute-update cycle:
-    rt.set_param(min_accumulation_step=200)
-
-    exposure = 0.5
-    gamma = 2.2
-    # rt.set_float("tonemap_exposure", exposure)
-    # rt.set_float("tonemap_gamma", gamma)
-    # rt.add_postproc("Gamma")
-    rt.add_postproc("Denoiser")
-
-    rt.setup_material("plastic", m_plastic)
-    rt.setup_material("thin", m_thin_walled)
-    rt.setup_material("glass", m_clear_glass)
-
-    file_prefix = "../in/subd_6_"
-    T = np.loadtxt(file_prefix + "faces.txt", dtype=int)
-    T -= 1
-
-    params.r_b = my_params["blob_radius"] * scale_factor
-    params.k_bend = my_params["k_bend"]
-
-    blob_dat_n = blob_dat[params.n, :]
-    params.rigid_pos = blob_dat_n[: 3 * N_rigid_blobs].reshape((N_rigid_blobs, 3))
-    params.V = blob_dat_n[3 * N_rigid_blobs :].reshape((N_membrane_blobs, 3))
-
-    params.cmap = "cmr.viola"
-
-    zz = np.copy(params.V[:, 2])
-    val = 0.5
-    zz = np.concatenate(([val], zz, [-val]))
-    cc = map_to_colors(zz, params.cmap)
-    cc = cc[:-1, :]
-    cc = cc[1:, :]
-
-    print(np.shape(params.V))
-    print(np.shape(cc))
-
-    rt.set_data("membrane", params.V, r=0.8 * params.r_b, c=cc, mat="plastic")
-    rt.set_data(
-        "spheres",
-        params.rigid_pos,
-        r=params.r_b,
-        c=rigid_color,
-        mat="plastic",
-    )
-
-    rt.set_graph("mesh", params.V, face_2_edge(T), c=0.15, r=0.1 * params.r_b)
-
-    rt.set_ambient(0.1)
-    rt.set_background(1)
-    rt.set_float("scene_epsilon", 0.06)
-
-    rt.setup_camera(
-        "cam1",
-        cam_type="DoF",
-        eye=[0.8955327, 5.14466858, 0.6898626],
-        target=[0.148875, 0.0106287, -0.07440066],
-        up=[0, 0, 1],
-        aperture_radius=0.02,  # 0.2,
-        fov=25,
-        focal_scale=0.99,
-    )
-
-    rt.setup_light("light1", pos=[-2, 2, 4], color=2, radius=1.1 * 2)
-    rt.setup_light("light2", pos=[4, -2, 0], color=5, radius=1.1 * 1.5)
-    rt.show()
-
+yellow = np.array([255.0 / 255.0, 174.0 / 255.0, 26.0 / 255.0])
+teal = np.array([67, 179, 174]) / 255.0
+bbblue = np.array([176, 196, 222]) / 255.0
+turq = np.array([0, 206, 209]) / 255.0
+ly = np.array([250, 240, 190]) / 255.0
+deeppeach = np.array([255, 203, 164]) / 255.0
+bubs = np.array([231, 254, 255]) / 255.0
+pblue = np.array([176, 224, 230]) / 255.0
+thistle = np.array([216, 191, 216]) / 255.0
+khaki = np.array([240, 230, 140]) / 255.0
+blueb = np.array([182, 225, 242]) / 255.0
+steel = np.array([242, 243, 244]) / 255.0
+white = np.array([248, 248, 255]) / 255.0
+pink = np.array([255, 0, 144]) / 255.0
+silver = np.array([191, 193, 194]) / 255.0
+silver2 = np.array([169, 169, 172]) / 255.0
+dark_pink = np.array([139, 0, 139]) / 255.0
+orange = np.array([255, 211, 0]) / 255.0
+chart = np.array([127, 255, 0]) / 255.0
+mint = np.array([0, 250, 154]) / 255.0
+lime = np.array([50, 205, 50]) / 255.0
+canary = np.array([255, 239, 0]) / 255.0
+plat = np.array([229, 228, 226]) / 255.0
+plat_cool = np.array([226, 228, 229]) / 255.0
+jet = np.array([53, 56, 57]) / 255.0
 
 if __name__ == "__main__":
     main()

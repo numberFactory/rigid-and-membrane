@@ -5,7 +5,8 @@ import os
 
 def main():
 
-    fname = "blob_pos.csv"
+    data_dir = "../out/implicit/SystemSize.LARGE/500.0/"
+    fname = data_dir + "blob_pos.csv"
     data = np.loadtxt(fname, delimiter=",")
 
     with open("binary_metadata.json", "w") as f:

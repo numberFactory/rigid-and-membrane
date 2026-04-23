@@ -1,4 +1,5 @@
 import json
+import os
 import numpy as np
 import scipy.sparse as sps
 from scipy.sparse.linalg import LinearOperator
@@ -8,35 +9,54 @@ import functools
 from numba import njit, prange
 from libMobility import NBody
 from Rigid import RigidBody
-
 import pyvista as pv
+
+import utils
+from utils import SystemSize
+
 
 # import sksparse.cholmod
 
 
-def main():
-    in_dir = "in/"
-    save_dir = "out/implicit/"
-    file_prefix = "subd_6_"  ## change file prefix to use different membrane. subd_6 is the large membrane
-    # file_prefix = ""
-    prefix = in_dir + file_prefix
-    T = np.loadtxt(prefix + "faces.txt", dtype=int)
-    T -= 1  # subtract 1 from T to convert from 1-based to 0-based indexing
-    V_free = np.loadtxt(prefix + "free_vertex.txt", dtype=float)
-    V_fixed = np.loadtxt(prefix + "fixed_vertex.txt", dtype=float)
-    V_free[:, 2] = 0.0
-    V_fixed[:, 2] = 0.0
-    V = np.vstack((V_free, V_fixed))
+from time import sleep
 
-    N_free = V_free.shape[0]
-    N_fixed = V_fixed.shape[0]
+def main():
+
+    k_bend = 500.0
+    system_size = SystemSize.LARGE
+    run(k_bend=k_bend, system_size=system_size)
+
+
+def run(k_bend, system_size):
+
+    if system_size == SystemSize.SMALL:
+        file_prefix = ""
+    elif system_size == SystemSize.LARGE:
+        file_prefix = "subd_6_"
+
+    in_dir = "in/"
+    save_dir = utils.get_save_dir(k_bend, system_size)
+    if not os.path.exists(save_dir):
+        os.makedirs(save_dir)
+
+    prefix = in_dir + file_prefix
+    membrane_triangles = np.loadtxt(prefix + "faces.txt", dtype=int)
+    membrane_triangles -= 1  # converts from 1-based to 0-based indexing
+    membrane_free = np.loadtxt(prefix + "free_vertex.txt", dtype=float)
+    membrane_fixed = np.loadtxt(prefix + "fixed_vertex.txt", dtype=float)
+    membrane_free[:, 2] = 0.0
+    membrane_fixed[:, 2] = 0.0
+    membrane_verts = np.vstack((membrane_free, membrane_fixed))
+
+    N_free = membrane_free.shape[0]
+    N_fixed = membrane_fixed.shape[0]
 
     ### these are obviously the different sizes of rigid bodies.
     ### everything is set up to resize the membrane blobs to the size of the rigid blobs
     # shell_file = "structures/shell_N_12_Rg_0_7921_Rh_1.vertex"
     shell_file = "structures/shell_N_42_Rg_0_8913_Rh_1.vertex"
     # shell_file = "structures/shell_N_162_Rg_0_9497_Rh_1.vertex"
-    rigid_sep, rigid_cfg = load_rigid_data(shell_file)
+    rigid_sep, rigid_cfg = utils.load_rigid_data(shell_file)
     rigid_radius = 1.0
 
     rigid_scale = 1.0  ### this is somewhat untested but should scale the rigid particle to be larger (and handle membrane scaling as well)
@@ -60,8 +80,8 @@ def main():
 
     N = N_free + N_fixed + N_rigid
 
-    tri_nbs = get_diamonds(T, V)
-    one_rings = get_one_rings(N_free + N_fixed, T)
+    tri_nbs = get_diamonds(membrane_triangles, membrane_verts)
+    one_rings = get_one_rings(N_free + N_fixed, membrane_triangles)
 
     # find mesh size as the min distance between two vertices
     # mesh_size = np.inf
@@ -71,12 +91,12 @@ def main():
     #         if dist < mesh_size:
     #             mesh_size = dist
 
-    if file_prefix == "subd_6_":
+    if system_size == SystemSize.LARGE:
         mesh_size = 0.01562499999999984
-    elif file_prefix == "":
+    elif system_size == SystemSize.SMALL:
         mesh_size = 0.06249999999999988
     else:
-        raise ValueError("Unknown file prefix for mesh size calculation")
+        raise ValueError("Unknown system size.")
 
     print(f"Mesh size: {mesh_size}")
     print(
@@ -85,9 +105,9 @@ def main():
 
     # scale mesh so the blob size is the same as the rigid blobs
     scale_factor = rigid_sep / mesh_size
-    V *= scale_factor
-    V_free *= scale_factor
-    V_fixed *= scale_factor
+    membrane_verts *= scale_factor
+    membrane_free *= scale_factor
+    membrane_fixed *= scale_factor
     mesh_size *= scale_factor
 
     print(f"Scaled mesh size: {mesh_size}")
@@ -95,12 +115,12 @@ def main():
 
     blob_radius = 0.5 * mesh_size  # radius of the blob for the mobility solver
 
-    kbt = 0.0
     eta = 1.0
     k_bend = 500.0
     rest_length = 2 * blob_radius
     k_spring = 50.0
     mg = 5.0
+    freq = 5.0
 
     alpha = 5.0
     m0 = 1.0 / (6 * np.pi * eta * blob_radius)  # mobility coefficient
@@ -111,10 +131,6 @@ def main():
     solver = NBody("open", "open", "open")
     solver.setParameters()
     solver.initialize(viscosity=eta, hydrodynamicRadius=blob_radius)
-
-    # scale rigid configuration to have the same blob size as the membrane
-    # rigid_cfg *= 2 * blob_radius / rigid_sep
-    # rigid_radius *= 2 * blob_radius / rigid_sep
 
     cb = RigidBody(
         rigid_config=rigid_cfg, X=rigid_X0, Q=quat, a=blob_radius, eta=eta, dt=dt
@@ -142,6 +158,7 @@ def main():
         "N_blobs_per_sphere": rigid_cfg.shape[0],
         "N_free": N_free,
         "N_fixed": N_fixed,
+        "n_steps": Nsteps,
         "eta": eta,
         "dt": dt,
         "k_bend": k_bend,
@@ -159,53 +176,36 @@ def main():
     for step in range(Nsteps):
         #### build membrane forces
         # bending force
-        row, col, val, bending_boundary_contribution = assemble_willmore(
-            tri_nbs, V, N_free
+
+        F_bend, Dx, bending_boundary_contribution = calculate_bending_forces(
+            tri_nbs, membrane_verts, N_free, k_bend
         )
-        val *= k_bend
-        D = sps.coo_matrix((val, (row, col)), shape=(N_free, N_free)).tocsr()
-
-        bending_boundary_contribution *= k_bend
-        Dx = sps.kron(
-            D, sps.eye(3, format="csr")
-        )  # D is (Nfree×Nfree); Dx will be (3*Nfree×3*Nfree)
-
-        # bending force
-        X0 = V.flatten()
-        F_bend = Dx.dot(X0[: 3 * N_free])
 
         # inhomogeneous boundary contribution from bending
-        bending_bc_free = bending_boundary_contribution[
-            : 3 * N_free
-        ].copy()  # Truncate RHS to the free-DOFs only:
+        bending_bc_free = bending_boundary_contribution[: 3 * N_free]
 
         F_push = np.zeros(3 * N_free, dtype=float)
-        F_spring = edge_springs(V, T, one_rings, k_spring, rest_length)
+        F_spring = edge_springs(
+            membrane_verts, membrane_triangles, one_rings, k_spring, rest_length
+        )
         F_push -= F_spring.T.ravel(order="F")[: 3 * N_free]
 
         membrane_forces = F_bend + bending_bc_free + F_push
 
-        freq = 5
         rigid_force_torque = np.zeros(6 * N_bodies, dtype=float)
         rigid_force_torque[4::6] = (  # roller torque
             8 * np.pi * eta * rigid_radius**3 * (2 * np.pi * freq)
         )
         rigid_force_torque[2::6] = -mg  # gravity
 
-        start = time.time()
-
         Bend_mat = dt * Dx
 
-        mob_coeff = 1.0 / (6 * np.pi * eta * blob_radius)
-        PC_mat = make_sparse_PC_mat(mob_coeff, cb, Bend_mat, N_rigid, N_free, N_fixed)
-
+        PC_mat = make_sparse_PC_mat(m0, cb, Bend_mat, N_rigid, N_free, N_fixed)
         PC_decomp = sps.linalg.splu(PC_mat, permc_spec="COLAMD")
         # PC_decomp = umfpack.splu(PC_mat)
 
-        # combine V and rigid_pos into a single array
-        rigid_pos = np.array(cb.get_blob_positions())
-        rigid_pos = rigid_pos.reshape((-1, 3))
-        all_pos = np.vstack((rigid_pos, V))
+        rigid_pos = np.array(cb.get_blob_positions()).reshape((-1, 3))
+        all_pos = np.vstack((rigid_pos, membrane_verts))
         solver.setPositions(all_pos)
 
         RHS = np.zeros(3 * N + 6 * N_bodies + 3 * N_free, dtype=float)
@@ -238,20 +238,22 @@ def main():
         norm_rhs = np.linalg.norm(RHS)
 
         res = []
-        sol, info = pyamg.krylov.fgmres(
+        sol, _ = pyamg.krylov.fgmres(
             A,
             RHS / norm_rhs,
             tol=1e-4,
-            x0=None,
             restart=100,
             maxiter=1000,
             residuals=res,
             M=PC,
         )
         if step % n_report == 0:
-            print("membrane heights:", np.min(V[:, 2]), np.max(V[:, 2]))
+            print(
+                "membrane heights:",
+                np.min(membrane_verts[:, 2]),
+                np.max(membrane_verts[:, 2]),
+            )
             print(f"GMRES converged in {len(res)} iters, residuals: {res[-1]}")
-        # sol, info = gmres(A, RHS, rtol=1e-4, x0=None, restart=100, maxiter=1000)
 
         sol *= norm_rhs
 
@@ -261,17 +263,18 @@ def main():
         cb.evolve_rigid_bodies(U_rigid)
         rigid_Xn, _ = cb.get_config()
 
-        # Compute new X
-        X1 = X0.copy()
-        X1[: 3 * N_free] = X0[: 3 * N_free] + dt * u_free
+        # X0 = membrane_verts.flatten()
+        # X0[: 3 * N_free] += dt * u_free
+        # membrane_verts = X0.reshape((-1, 3))
 
-        V = X1.reshape((-1, 3))
+        membrane_verts[0:N_free, :] += dt * u_free.reshape((-1, 3))
+
         if step % n_plot == 0:
             print(f"Step {step}, plotting")
             plot_mesh(
-                V[0:N_free, :],
-                V[N_free:, :],
-                T,
+                membrane_verts[0:N_free, :],
+                membrane_verts[N_free:, :],
+                membrane_triangles,
                 rigid_Xn,
                 u_streamlines=None,
                 save_dir=save_dir,
@@ -280,17 +283,28 @@ def main():
             fig_count += 1
 
         if step % n_save == 0:
-            with open(blob_fname, "a") as f:
-                np.savetxt(
-                    f, np.reshape(all_pos.flatten(), (1, -1)), delimiter=",", fmt="%.6f"
-                )
-            with open(rigid_fname, "a") as f:
-                np.savetxt(
-                    f,
-                    np.reshape(rigid_Xn.flatten(), (1, -1)),
-                    delimiter=",",
-                    fmt="%.6f",
-                )
+            utils.write_row_binary(save_dir, "blob_pos.bin", all_pos.flatten(), N)
+            utils.write_row_binary(
+                save_dir, "rigid_pos.bin", rigid_Xn.flatten(), N_rigid
+            )
+
+
+def calculate_bending_forces(tri_nbs, membrane_verts, N_free, k_bend):
+    row, col, val, bending_boundary_contribution = assemble_willmore(
+        tri_nbs, membrane_verts, N_free
+    )
+    val *= k_bend
+    D = sps.coo_matrix((val, (row, col)), shape=(N_free, N_free)).tocsr()
+
+    bending_boundary_contribution *= k_bend
+    Dx = sps.kron(
+        D, sps.eye(3, format="csr")
+    )  # D is (Nfree×Nfree); Dx will be (3*Nfree×3*Nfree)
+
+    X0 = membrane_verts.flatten()
+    F_bend = Dx.dot(X0[: 3 * N_free])
+
+    return F_bend, Dx, bending_boundary_contribution
 
 
 def generate_rigid_sphere_config(N, R, max_attempts=10000):
@@ -421,15 +435,6 @@ def edge_springs(vertices, faces, one_rings, k_spring, rest_l):
             # force_springs[i,:] += 1.0 * k_spring / (1.0 - (E_k_n/rest_l)**2) * E_k
             j += 1
     return force_springs
-
-
-def load_rigid_data(file_name):
-    with open(file_name, "r") as f:
-        lines = f.readlines()
-        # s should be a float
-        s = float(lines[0].split()[1])
-        Cfg = np.array([[float(j) for j in i.split()] for i in lines[1:]])
-    return s, Cfg
 
 
 def get_diamonds(T, V):
