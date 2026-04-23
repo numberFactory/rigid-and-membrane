@@ -5,13 +5,18 @@ from plotoptix import TkOptiX
 from plotoptix.materials import m_plastic, m_thin_walled, m_clear_glass
 import cmasher
 from matplotlib import cm
+import sys
+
+sys.path.append("../")
+import utils
 
 # from plotoptix.utils import map_to_colors  # feature to color conversion
 
 
 def main():
-
-    data_dir = "../out/implicit/SystemSize.LARGE/500.0/"
+    size = utils.SystemSize.LARGE
+    k = 500.0
+    data_dir = utils.get_save_dir(k, size, run_no=1)
     fname = data_dir + "blob_pos.bin"
     bin_params = json.load(open(data_dir + "blob_pos_binary_metadata.json", "r"))
     blob_dat = np.fromfile(fname, bin_params["dtype"])
@@ -20,10 +25,10 @@ def main():
     blob_dat = blob_dat[0::subsample_rate, :]
 
     my_params = json.load(open(data_dir + "params.json", "r"))
-    N_per = my_params["N_blobs_per_sphere"]
+    N_per = my_params["blobs_per_sphere"]
     N_rigid_blobs = N_per * my_params["N_spheres"]
-    free_blobs = my_params["N_free"]
-    fixed_blobs = my_params["N_fixed"]
+    free_blobs = my_params["n_free"]
+    fixed_blobs = my_params["n_fixed"]
     N_membrane_blobs = free_blobs + fixed_blobs
 
     # print max membrane z value

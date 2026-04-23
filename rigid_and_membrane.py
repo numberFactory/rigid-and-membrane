@@ -20,14 +20,16 @@ from utils import SystemSize
 
 from time import sleep
 
+
 def main():
 
     k_bend = 500.0
-    system_size = SystemSize.LARGE
-    run(k_bend=k_bend, system_size=system_size)
+    system_size = SystemSize.SMALL
+    PC = True
+    run(k_bend=k_bend, system_size=system_size, using_PC=PC)
 
 
-def run(k_bend, system_size):
+def run(k_bend, system_size, using_PC=True):
 
     if system_size == SystemSize.SMALL:
         file_prefix = ""
@@ -48,15 +50,12 @@ def run(k_bend, system_size):
     membrane_fixed[:, 2] = 0.0
     membrane_verts = np.vstack((membrane_free, membrane_fixed))
 
-    N_free = membrane_free.shape[0]
-    N_fixed = membrane_fixed.shape[0]
+    n_free = membrane_free.shape[0]
+    n_fixed = membrane_fixed.shape[0]
 
-    ### these are obviously the different sizes of rigid bodies.
-    ### everything is set up to resize the membrane blobs to the size of the rigid blobs
-    # shell_file = "structures/shell_N_12_Rg_0_7921_Rh_1.vertex"
-    shell_file = "structures/shell_N_42_Rg_0_8913_Rh_1.vertex"
-    # shell_file = "structures/shell_N_162_Rg_0_9497_Rh_1.vertex"
-    rigid_sep, rigid_cfg = utils.load_rigid_data(shell_file)
+    shell_file = "structures/shell_N_42.csv"
+    rigid_cfg, rigid_params = utils.load_rigid_config(shell_file)
+    rigid_sep = rigid_params["sep"]
     rigid_radius = 1.0
 
     rigid_scale = 1.0  ### this is somewhat untested but should scale the rigid particle to be larger (and handle membrane scaling as well)
@@ -74,14 +73,14 @@ def run(k_bend, system_size):
     print(np.min(rigid_X0[:, 2]), np.max(rigid_X0[:, 2]))
     rigid_X0 = rigid_X0.flatten()
 
-    N_rigid = rigid_cfg.shape[0] * N_bodies
+    n_rigid = rigid_cfg.shape[0] * N_bodies
 
     quat = np.tile(np.array([1.0, 0.0, 0.0, 0.0]), N_bodies)
 
-    N = N_free + N_fixed + N_rigid
+    n_blobs = n_free + n_fixed + n_rigid
 
     tri_nbs = get_diamonds(membrane_triangles, membrane_verts)
-    one_rings = get_one_rings(N_free + N_fixed, membrane_triangles)
+    one_rings = get_one_rings(n_free + n_fixed, membrane_triangles)
 
     # find mesh size as the min distance between two vertices
     # mesh_size = np.inf
@@ -100,7 +99,7 @@ def run(k_bend, system_size):
 
     print(f"Mesh size: {mesh_size}")
     print(
-        f"Number of free vertices: {N_free}, fixed vertices: {N_fixed}, rigid bodies: {N_rigid}"
+        f"Number of free vertices: {n_free}, fixed vertices: {n_fixed}, rigid bodies: {n_rigid}"
     )
 
     # scale mesh so the blob size is the same as the rigid blobs
@@ -119,14 +118,12 @@ def run(k_bend, system_size):
     k_bend = 500.0
     rest_length = 2 * blob_radius
     k_spring = 50.0
-    mg = 5.0
+    mg = 5.0  # lol fake units?
     freq = 5.0
 
     alpha = 5.0
     m0 = 1.0 / (6 * np.pi * eta * blob_radius)  # mobility coefficient
     dt = alpha * (mesh_size**3) / (m0 * k_bend)
-
-    print("DT:", dt)
 
     solver = NBody("open", "open", "open")
     solver.setParameters()
@@ -136,18 +133,16 @@ def run(k_bend, system_size):
         rigid_config=rigid_cfg, X=rigid_X0, Q=quat, a=blob_radius, eta=eta, dt=dt
     )
 
-    rigid_Xn = rigid_X0.copy()
-
     # ranges for different indices
-    full_size = 3 * (N + N_free) + 6 * N_bodies
-    rigid_range = slice(0, 3 * N_rigid)
-    free_range = slice(3 * N_rigid, 3 * (N_rigid + N_free))
-    u_rigid_range = slice(3 * N, 3 * N + 6 * N_bodies)
-    u_free_range = slice(3 * N + 6 * N_bodies, full_size)
+    full_size = 3 * (n_blobs + n_free) + 6 * N_bodies
+    rigid_range = slice(0, 3 * n_rigid)
+    free_range = slice(3 * n_rigid, 3 * (n_rigid + n_free))
+    u_rigid_range = slice(3 * n_blobs, 3 * n_blobs + 6 * N_bodies)
+    u_free_range = slice(3 * n_blobs + 6 * N_bodies, full_size)
 
     A_partial = functools.partial(
         apply_A,
-        N=N,
+        N=n_blobs,
         solver=solver,
         cb=cb,
         rigid_range=rigid_range,
@@ -156,17 +151,20 @@ def run(k_bend, system_size):
         u_free_range=u_free_range,
     )
 
-    T_final = 25.0
+    T_final = 35.0
     Nsteps = int(T_final / dt)
 
+    n_save = 5
+    n_report = 1
     blob_params = {
         "rigid_radius": rigid_radius,
         "blob_radius": blob_radius,
         "N_spheres": N_bodies,
-        "N_blobs_per_sphere": rigid_cfg.shape[0],
-        "N_free": N_free,
-        "N_fixed": N_fixed,
+        "blobs_per_sphere": rigid_cfg.shape[0],
+        "n_free": n_free,
+        "n_fixed": n_fixed,
         "n_steps": Nsteps,
+        "n_blobs": n_blobs,
         "eta": eta,
         "dt": dt,
         "k_bend": k_bend,
@@ -174,25 +172,23 @@ def run(k_bend, system_size):
         "rigid_sep": rigid_sep,
         "k_spring": k_spring,
         "alpha": alpha,
+        "using_PC": using_PC,
+        "n_save": n_save,
     }
     json.dump(blob_params, open(save_dir + "params.json", "w"), indent=4)
 
-    n_plot = Nsteps
-    n_save = 10
-    n_report = 1
-    fig_count = 0
     for step in range(Nsteps):
         F_bend, Dx, bending_boundary_contribution = calculate_bending_forces(
-            tri_nbs, membrane_verts, N_free, k_bend
+            tri_nbs, membrane_verts, n_free, k_bend
         )
 
         # inhomogeneous boundary contribution from bending
-        bending_bc_free = bending_boundary_contribution[: 3 * N_free]
+        bending_bc_free = bending_boundary_contribution[: 3 * n_free]
 
         F_spring = edge_directed_spring_force(
             membrane_verts, one_rings, k_spring, rest_length
         )
-        F_spring = F_spring.T.ravel(order="F")[: 3 * N_free]
+        F_spring = F_spring.T.ravel(order="F")[: 3 * n_free]
 
         membrane_forces = F_bend + bending_bc_free + F_spring
 
@@ -203,28 +199,20 @@ def run(k_bend, system_size):
         rigid_force_torque[2::6] = -mg  # gravity
 
         bend_mat = dt * Dx
-
-        PC_mat = make_sparse_PC_mat(m0, cb, bend_mat, N_rigid, N_free, N_fixed)
+        PC_mat = make_sparse_PC_mat(m0, cb, bend_mat, n_rigid, n_free, n_fixed)
         PC_decomp = sps.linalg.splu(PC_mat, permc_spec="COLAMD")
-        # PC_decomp = umfpack.splu(PC_mat)
 
         rigid_pos = np.array(cb.get_blob_positions()).reshape((-1, 3))
         all_pos = np.vstack((rigid_pos, membrane_verts))
         solver.setPositions(all_pos)
 
-        RHS = np.zeros(3 * N + 6 * N_bodies + 3 * N_free, dtype=float)
+        RHS = np.zeros(3 * n_blobs + 6 * N_bodies + 3 * n_free, dtype=float)
         RHS[u_rigid_range] = -rigid_force_torque
         RHS[u_free_range] = membrane_forces
 
         A_with_bend = functools.partial(A_partial, bend_mat=bend_mat)
 
-        PC = LinearOperator(
-            (full_size, full_size),
-            # lambda x: PC_decomp(x),
-            PC_decomp.solve,
-            dtype=np.float64,
-        )
-
+        PC = LinearOperator((full_size, full_size), PC_decomp.solve, dtype=np.float64)
         A = LinearOperator(
             shape=(full_size, full_size), matvec=A_with_bend, dtype=np.float64
         )
@@ -232,18 +220,20 @@ def run(k_bend, system_size):
         norm_rhs = np.linalg.norm(RHS)
 
         res = []
+        pc_var = PC if using_PC else None
+
         sol, _ = pyamg.krylov.fgmres(
             A,
             RHS / norm_rhs,
-            tol=1e-4,
-            restart=100,
-            maxiter=1000,
+            tol=1e-6,
+            restart=None,
+            maxiter=100,
             residuals=res,
-            M=PC,
+            M=pc_var,
         )
         if step % n_report == 0:
             print(
-                "membrane heights:",
+                f"step {step}/{Nsteps}: membrane heights:",
                 np.min(membrane_verts[:, 2]),
                 np.max(membrane_verts[:, 2]),
             )
@@ -255,30 +245,13 @@ def run(k_bend, system_size):
 
         U_rigid = sol[u_rigid_range]
         cb.evolve_rigid_bodies(U_rigid)
-        rigid_Xn, _ = cb.get_config()
-
-        # X0 = membrane_verts.flatten()
-        # X0[: 3 * N_free] += dt * u_free
-        # membrane_verts = X0.reshape((-1, 3))
-
-        membrane_verts[0:N_free, :] += dt * u_free.reshape((-1, 3))
-
-        if step % n_plot == 0:
-            print(f"Step {step}, plotting")
-            plot_mesh(
-                membrane_verts[0:N_free, :],
-                membrane_verts[N_free:, :],
-                membrane_triangles,
-                rigid_Xn,
-                u_streamlines=None,
-                save_dir=save_dir,
-                i=fig_count,
-            )
-            fig_count += 1
+        membrane_verts[0:n_free, :] += dt * u_free.reshape((-1, 3))
 
         if step % n_save == 0:
-            utils.write_row_binary(save_dir, "blob_pos", all_pos.flatten(), N)
-            utils.write_row_binary(save_dir, "rigid_pos", rigid_Xn.flatten(), N_rigid)
+            utils.write_row_binary(save_dir, "blob_pos", all_pos.flatten(), n_blobs)
+            with open(save_dir + "residuals.csv", "a") as f:
+                res_csv = ",".join(f"{r:.4e}" for r in np.asarray(res, dtype=float))
+                f.write(f"{step},{res_csv}\n")
 
 
 def calculate_bending_forces(tri_nbs, membrane_verts, N_free, k_bend):
