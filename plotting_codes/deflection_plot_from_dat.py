@@ -15,9 +15,9 @@ import utils
 
 
 def main():
-    size = utils.SystemSize.LARGE
+    size = utils.SystemSize.HUGE
     k = 500.0
-    run_no = 3
+    run_no = 2
 
     data_dir = utils.get_save_dir(k, size, run_no=run_no)
 
@@ -28,7 +28,7 @@ def main():
     subsample_rate = 4
     blob_dat = blob_dat[0::subsample_rate, :]
 
-    save_dir = data_dir + "optix/"
+    save_dir = data_dir + "optix/" + "test/"  # TODO temp
     if not os.path.exists(save_dir):
         os.makedirs(save_dir)
 
@@ -48,7 +48,7 @@ def main():
     print("min membrane z:", min_membrane_z)
     print("max membrane z:", max_membrane_z)
 
-    # TODO this needs to be adjusted for new mesh gen using mesh_spacing
+    # TODO this potentially needs to be adjusted for new mesh gen using mesh_spacing
     big_mesh_size = 0.01562499999999984
     small_mesh_size = 0.06249999999999988
     scale_factor = 0.3 * big_mesh_size / small_mesh_size
@@ -134,7 +134,8 @@ def main():
     rt.setup_camera(
         "cam1",
         cam_type="DoF",
-        eye=[0.8955327, 5.14466858, 0.6898626],
+        # eye=[0.8955327, 5.14466858, 0.6898626],
+        eye=[5, 10, 5],
         target=[0.148875, 0.0106287, -0.07440066],
         up=[0, 0, 1],
         aperture_radius=0.02,  # 0.2,
@@ -143,7 +144,9 @@ def main():
     )
 
     rt.setup_light("light1", pos=[-2, 2, 4], color=2, radius=1.1 * 2)
-    rt.setup_light("light2", pos=[4, -2, 0], color=5, radius=1.1 * 1.5)
+    rt.setup_light(
+        "light2", pos=[4, -2, -4], color=5, radius=1.1 * 1.5, in_geometry=False
+    )
     rt.show()
 
 
