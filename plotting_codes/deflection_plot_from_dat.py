@@ -1,5 +1,6 @@
 from functools import partial
 import json
+import os
 import numpy as np
 from plotoptix import TkOptiX
 from plotoptix.materials import m_plastic, m_thin_walled, m_clear_glass
@@ -16,7 +17,10 @@ import utils
 def main():
     size = utils.SystemSize.LARGE
     k = 500.0
-    data_dir = utils.get_save_dir(k, size, run_no=1)
+    run_no = 3
+
+    data_dir = utils.get_save_dir(k, size, run_no=run_no)
+
     fname = data_dir + "blob_pos.bin"
     bin_params = json.load(open(data_dir + "blob_pos_binary_metadata.json", "r"))
     blob_dat = np.fromfile(fname, bin_params["dtype"])
@@ -24,12 +28,18 @@ def main():
     subsample_rate = 4
     blob_dat = blob_dat[0::subsample_rate, :]
 
+    save_dir = data_dir + "optix/"
+    if not os.path.exists(save_dir):
+        os.makedirs(save_dir)
+
     my_params = json.load(open(data_dir + "params.json", "r"))
     N_per = my_params["blobs_per_sphere"]
     N_rigid_blobs = N_per * my_params["N_spheres"]
     free_blobs = my_params["n_free"]
     fixed_blobs = my_params["n_fixed"]
     N_membrane_blobs = free_blobs + fixed_blobs
+    mesh_spacing = my_params["mesh_spacing"]
+    mesh_resolution = my_params["mesh_resolution"]
 
     # print max membrane z value
     membrane_dat = blob_dat[:, 3 * N_rigid_blobs :]
@@ -38,6 +48,7 @@ def main():
     print("min membrane z:", min_membrane_z)
     print("max membrane z:", max_membrane_z)
 
+    # TODO this needs to be adjusted for new mesh gen using mesh_spacing
     big_mesh_size = 0.01562499999999984
     small_mesh_size = 0.06249999999999988
     scale_factor = 0.3 * big_mesh_size / small_mesh_size
@@ -48,7 +59,9 @@ def main():
     for i in range(0, N_rigid_blobs, N_per):
         rigid_color[i] = [0.0, 0.0, 0.0]
 
-    update_scene_partial = partial(update_scene, rigid_colors=rigid_color)
+    update_scene_partial = partial(
+        update_scene, rigid_colors=rigid_color, save_dir=save_dir
+    )
 
     compute_partial = partial(
         compute_changes,
@@ -82,9 +95,7 @@ def main():
     rt.setup_material("thin", m_thin_walled)
     rt.setup_material("glass", m_clear_glass)
 
-    file_prefix = "../in/subd_6_"
-    T = np.loadtxt(file_prefix + "faces.txt", dtype=int)
-    T -= 1
+    _, T, _ = utils.refine_hexagon_mesh(mesh_resolution)
 
     params.r_b = my_params["blob_radius"] * scale_factor
     params.k_bend = my_params["k_bend"]
@@ -190,7 +201,7 @@ def compute_changes(rt: TkOptiX, delta: int, blob_dat, N_rigid, N_membrane) -> N
 # Access ray tracing buffers, modify/update scene, but do not launch
 # time consuming work here as this will delay the next frame ray tracing.
 # Code in this function runs synchronously with the ray tracing launches.
-def update_scene(rt: TkOptiX, rigid_colors) -> None:
+def update_scene(rt: TkOptiX, rigid_colors, save_dir) -> None:
     # Compute new X
     # X = params.V.T.ravel(order="F")
     # Xnew = X.copy()
@@ -209,7 +220,7 @@ def update_scene(rt: TkOptiX, rigid_colors) -> None:
         "spheres", params.rigid_pos, r=params.r_b, c=rigid_colors, mat="plastic"
     )
     rt.update_graph("mesh", pos=params.V)
-    rt.save_image("../img/optix/frame_{:05d}.png".format(params.n))
+    rt.save_image(save_dir + "frame_{:05d}.png".format(params.n))
 
 
 def face_2_edge(faces):

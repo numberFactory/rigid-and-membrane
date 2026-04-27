@@ -24,7 +24,7 @@ from time import sleep
 def main():
 
     k_bend = 500.0
-    system_size = SystemSize.SMALL
+    system_size = SystemSize.LARGE
     PC = True
     run(k_bend=k_bend, system_size=system_size, using_PC=PC)
 
@@ -32,26 +32,23 @@ def main():
 def run(k_bend, system_size, using_PC=True):
 
     if system_size == SystemSize.SMALL:
-        file_prefix = ""
+        mesh_resolution = 4
     elif system_size == SystemSize.LARGE:
-        file_prefix = "subd_6_"
+        mesh_resolution = 6
+    else:
+        raise ValueError("Invalid system size")
 
-    in_dir = "in/"
+    mesh_spacing = 1.0 / (2**mesh_resolution)  # spacing of initial hex mesh
+
     save_dir = utils.get_save_dir(k_bend, system_size)
     if not os.path.exists(save_dir):
         os.makedirs(save_dir)
 
-    prefix = in_dir + file_prefix
-    membrane_triangles = np.loadtxt(prefix + "faces.txt", dtype=int)
-    membrane_triangles -= 1  # converts from 1-based to 0-based indexing
-    membrane_free = np.loadtxt(prefix + "free_vertex.txt", dtype=float)
-    membrane_fixed = np.loadtxt(prefix + "fixed_vertex.txt", dtype=float)
-    membrane_free[:, 2] = 0.0
-    membrane_fixed[:, 2] = 0.0
-    membrane_verts = np.vstack((membrane_free, membrane_fixed))
-
-    n_free = membrane_free.shape[0]
-    n_fixed = membrane_fixed.shape[0]
+    membrane_verts, membrane_triangles, n_free = utils.refine_hexagon_mesh(
+        mesh_resolution
+    )
+    membrane_verts = np.pad(membrane_verts, ((0, 0), (0, 1)))
+    n_fixed = np.shape(membrane_verts)[0] - n_free
 
     shell_file = "structures/shell_N_42.csv"
     rigid_cfg, rigid_params = utils.load_rigid_config(shell_file)
@@ -82,37 +79,21 @@ def run(k_bend, system_size, using_PC=True):
     tri_nbs = get_diamonds(membrane_triangles, membrane_verts)
     one_rings = get_one_rings(n_free + n_fixed, membrane_triangles)
 
-    # find mesh size as the min distance between two vertices
-    # mesh_size = np.inf
-    # for i in range(V.shape[0]):
-    #     for j in range(i + 1, V.shape[0]):
-    #         dist = np.linalg.norm(V[i] - V[j])
-    #         if dist < mesh_size:
-    #             mesh_size = dist
-
-    if system_size == SystemSize.LARGE:
-        mesh_size = 0.01562499999999984
-    elif system_size == SystemSize.SMALL:
-        mesh_size = 0.06249999999999988
-    else:
-        raise ValueError("Unknown system size.")
-
-    print(f"Mesh size: {mesh_size}")
+    print(f"Mesh size: {mesh_spacing}")
     print(
         f"Number of free vertices: {n_free}, fixed vertices: {n_fixed}, rigid bodies: {n_rigid}"
     )
 
     # scale mesh so the blob size is the same as the rigid blobs
-    scale_factor = rigid_sep / mesh_size
+    # consequence: higher mesh resolution makes a bigger spatial system
+    scale_factor = rigid_sep / mesh_spacing
     membrane_verts *= scale_factor
-    membrane_free *= scale_factor
-    membrane_fixed *= scale_factor
-    mesh_size *= scale_factor
+    mesh_spacing *= scale_factor
 
-    print(f"Scaled mesh size: {mesh_size}")
+    print(f"Scaled mesh size: {mesh_spacing}")
     print("Rigid sep size:", rigid_sep)
 
-    blob_radius = 0.5 * mesh_size  # radius of the blob for the mobility solver
+    blob_radius = 0.5 * mesh_spacing  # radius of the blob for the mobility solver
 
     eta = 1.0
     k_bend = 500.0
@@ -120,10 +101,11 @@ def run(k_bend, system_size, using_PC=True):
     k_spring = 50.0
     mg = 5.0  # lol fake units?
     freq = 5.0
+    solver_tol = 1e-6
 
     alpha = 5.0
     m0 = 1.0 / (6 * np.pi * eta * blob_radius)  # mobility coefficient
-    dt = alpha * (mesh_size**3) / (m0 * k_bend)
+    dt = alpha * (mesh_spacing**3) / (m0 * k_bend)
 
     solver = NBody("open", "open", "open")
     solver.setParameters()
@@ -151,8 +133,9 @@ def run(k_bend, system_size, using_PC=True):
         u_free_range=u_free_range,
     )
 
-    T_final = 35.0
-    Nsteps = int(T_final / dt)
+    # T_final = 25.0
+    # Nsteps = int(T_final / dt)
+    Nsteps = 500
 
     n_save = 5
     n_report = 1
@@ -168,12 +151,16 @@ def run(k_bend, system_size, using_PC=True):
         "eta": eta,
         "dt": dt,
         "k_bend": k_bend,
-        "mesh_size": mesh_size,
+        "mesh_size": mesh_spacing,
         "rigid_sep": rigid_sep,
         "k_spring": k_spring,
         "alpha": alpha,
         "using_PC": using_PC,
         "n_save": n_save,
+        "system_size": system_size.value,
+        "tolerance": solver_tol,
+        "mesh_resolution": mesh_resolution,
+        "mesh_spacing": mesh_spacing,
     }
     json.dump(blob_params, open(save_dir + "params.json", "w"), indent=4)
 
@@ -225,7 +212,7 @@ def run(k_bend, system_size, using_PC=True):
         sol, _ = pyamg.krylov.fgmres(
             A,
             RHS / norm_rhs,
-            tol=1e-6,
+            tol=solver_tol,
             restart=None,
             maxiter=100,
             residuals=res,
