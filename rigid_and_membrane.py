@@ -24,19 +24,24 @@ from time import sleep
 def main():
 
     k_bend = 500.0
-    system_size = SystemSize.LARGE
+    system_size = SystemSize.TINY
     PC = True
     run(k_bend=k_bend, system_size=system_size, using_PC=PC)
 
 
 def run(k_bend, system_size, using_PC=True):
 
-    if system_size == SystemSize.SMALL:
-        mesh_resolution = 4
-    elif system_size == SystemSize.LARGE:
-        mesh_resolution = 6
-    else:
-        raise ValueError("Invalid system size")
+    match system_size:
+        case SystemSize.TINY:
+            mesh_resolution = 2
+        case SystemSize.SMALL:
+            mesh_resolution = 4
+        case SystemSize.LARGE:
+            mesh_resolution = 6
+        case SystemSize.HUGE:
+            mesh_resolution = 7
+        case _:
+            raise ValueError("Invalid system size")
 
     mesh_spacing = 1.0 / (2**mesh_resolution)  # spacing of initial hex mesh
 
@@ -44,6 +49,7 @@ def run(k_bend, system_size, using_PC=True):
     if not os.path.exists(save_dir):
         os.makedirs(save_dir)
 
+    print("making mesh")
     membrane_verts, membrane_triangles, n_free = utils.refine_hexagon_mesh(
         mesh_resolution
     )
@@ -76,6 +82,7 @@ def run(k_bend, system_size, using_PC=True):
 
     n_blobs = n_free + n_fixed + n_rigid
 
+    print("getting diamonds and one rings")
     tri_nbs = get_diamonds(membrane_triangles, membrane_verts)
     one_rings = get_one_rings(n_free + n_fixed, membrane_triangles)
 
@@ -187,6 +194,9 @@ def run(k_bend, system_size, using_PC=True):
 
         bend_mat = dt * Dx
         PC_mat = make_sparse_PC_mat(m0, cb, bend_mat, n_rigid, n_free, n_fixed)
+        # np.savetxt(save_dir + "PC_mat.csv", PC_mat.toarray(), delimiter=",")
+        # exit()
+
         PC_decomp = sps.linalg.splu(PC_mat, permc_spec="COLAMD")
 
         rigid_pos = np.array(cb.get_blob_positions()).reshape((-1, 3))

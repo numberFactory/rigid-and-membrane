@@ -7,8 +7,10 @@ abs_path = os.path.dirname(os.path.abspath(__file__))
 
 
 class SystemSize(Enum):
+    TINY = "tiny"
     SMALL = "small"
     LARGE = "large"
+    HUGE = "huge"
 
 
 def refine_hexagon_mesh(num_refinements):
